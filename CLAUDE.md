@@ -93,6 +93,14 @@ Legacy behaviour that v2 copies on purpose, so the parity checks compare like wi
 
 Newest first. One entry per task.
 
+### 2026-12-15 · Shopify: NUL characters removed from every record (legacy ee20aba)
+- Phase: 7.5 · Area: core (pg_load), shopify (client), cronjobs (etl-tick-shopify) · Type: fix · Risk: low (only strings that contain `\x00` change; other values pass as they are)
+- Changed: (1) `pg_load.strip_nul` removes NUL (`\x00`) from every string in a record, dict keys included, at any depth. It ports legacy `_strip_nul` (`etl/load_raw_data.py`, ee20aba, 2026-10-28). (2) `ShopifyClient.pages` sends every record through `strip_nul`. This covers orders with their line items, refunds, refund lines and note attributes, and products, collections and collects. (3) `cronjobs/etl-tick-shopify.yaml` uses image `cutover-20261215a`.
+- Why: Prod, 2026-12-15: order #494439 of jagatpharma.com had a NUL in `shipping_address`. `raw_sales` wrote it as the `\u0000` escape into the `json` column. The `::jsonb` cast in `sales_orders.sql` then failed with "unsupported Unicode escape sequence", so the org's `shopify-sales` run failed. The legacy on-connect run failed on the same row. v2 was ported on 2026-10-19 (c387fd0), before the legacy fix. The later port from legacy 653b6ff took the Meta async fallback, but not this fix. The v2 upsert always overwrites, so a row cleaned by hand gets the NUL again at the next fetch. An org without a successful run is due at every hourly tick, so it fails every hour.
+- Files: etl/core/pg_load.py, etl/sources/shopify/client.py, cronjobs/etl-tick-shopify.yaml, CLAUDE.md; local only: tests/unit/test_shopify_strip_nul.py
+- Verify: ruff, ruff format, pyright (project), lint-imports and check_rules pass. Unit `tests/unit/test_shopify_strip_nul.py`: 6 passed. The tests check nested values and keys, a mock Shopify response that carries `\u0000`, and the rows of all five raw sales tables and of the catalog. A row built without the strip keeps the escape. Not checked: the image build, a run on sandbox or prod.
+- To apply: Build and push `clevrr-etl-v2:cutover-20261215a` (linux/amd64) from this commit. Set it on the prod CronJob `etl-tick-shopify`, container `etl`. The next tick fetches the order again and overwrites the raw row with clean text. No hand clean-up is necessary.
+
 ### 2026-10-31 · `etl-ai-overview` widened to every org (the API queues on Cloud Tasks now)
 - Phase: 7.5 · Area: cronjobs_dev, sandbox cluster config · Type: change · Risk: low
 - Changed: `ETL_COMMAND` back to `ai-overview` (no `--org` list): the sandbox API runs its tasks on Cloud Tasks and the worker service since 2026-10-31 (backend-2.0 change log), so the trigger answers in about a second and the API's 4-day activity gate picks the orgs. Applied on the cluster and unsuspended again (the file ships `suspend: true`, so every `kubectl apply` of it needs the unsuspend patch after).
