@@ -11,6 +11,9 @@ Differences from legacy:
 
 A shop with no `access_token` gets one from the client-credentials grant, kept in memory only,
 as legacy did (`utils/token_refresh.py`). Tokens and response bodies are never logged.
+
+Every record `pages` yields has NUL characters removed (`pg_load.strip_nul`), as legacy's loader
+did since ee20aba. One NUL in an address line otherwise fails the org's sales or catalog run.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ from typing import Any
 import httpx
 
 from etl.core.model import StepFailed
+from etl.core.pg_load import strip_nul
 
 RETRYABLE = frozenset({429, 500, 502, 503, 504})
 MAX_ATTEMPTS = 7
@@ -88,7 +92,8 @@ class ShopifyClient:
 
     def pages(self, endpoint: str, params: Mapping[str, Any],
               list_key: str) -> Iterator[list[dict[str, Any]]]:  # fmt: skip
-        """Every page of `endpoint`, in order. Raises StepFailed past MAX_PAGES."""
+        """Every page of `endpoint`, in order, NUL characters removed. Raises StepFailed past
+        MAX_PAGES."""
         url: str | None = f"{self.shop.url}/admin/api/{self.shop.api_version}/{endpoint}.json"
         query: Mapping[str, Any] | None = params
         count = 0
@@ -99,7 +104,7 @@ class ShopifyClient:
                                  detail={"endpoint": endpoint, "pages": MAX_PAGES})  # fmt: skip
             response = self._get(url, query, endpoint)
             items = response.json().get(list_key, [])
-            yield list(items)
+            yield [strip_nul(item) for item in items]
             url, query = next_link(response.headers.get("Link")), None
 
     def _get(self, url: str, params: Mapping[str, Any] | None, endpoint: str) -> httpx.Response:

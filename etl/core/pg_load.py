@@ -6,6 +6,9 @@
 - `run_sql_file`: runs a transform file, statement by statement (`--;;` lines split them).
   Values are bound parameters (`%(org)s`, `%(start)s`, `%(end)s` ...) and never pasted into the
   SQL text; legacy filled `${org_id}` with string templating. A literal `%` in a file is `%%`.
+- `strip_nul`: removes NUL characters from a provider record before it is written (legacy
+  ee20aba). Postgres cannot keep them: a text column rejects the byte, and a `json` column keeps
+  the `\\u0000` escape, which a transform's `::jsonb` cast then rejects for the whole run.
 
 Table and column names come from pipeline constants, must match IDENT, and are composed with
 psycopg.sql. Values are written as given: wrap dicts in `Jsonb`, and convert timestamps the
@@ -18,7 +21,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, LiteralString
+from typing import Any, LiteralString, cast
 
 from psycopg import Connection, sql
 
@@ -29,6 +32,23 @@ _TIMESTAMPTZ: LiteralString = (
 )
 SEPARATOR = "\n--;;\n"
 _STAGE = sql.Identifier("_etl_stage")
+
+
+def strip_nul(value: Any) -> Any:
+    """`value` with NUL (\\x00) removed from every string, dict keys included, at any depth.
+
+    Shopify returns NUL inside customer-typed text (an address line: legacy 2026-10-27,
+    jagatpharma.com 2026-12-15). Legacy strips it as it reads each record (`_strip_nul`,
+    `etl/load_raw_data.py`); v2 does the same before rows are built. Other values pass as is.
+    """
+    if isinstance(value, str):
+        return value.replace("\x00", "") if "\x00" in value else value
+    if isinstance(value, dict):
+        mapping = cast("dict[Any, Any]", value)
+        return {strip_nul(k): strip_nul(v) for k, v in mapping.items()}
+    if isinstance(value, list):
+        return [strip_nul(v) for v in cast("list[Any]", value)]
+    return value
 
 
 def is_timestamptz(conn: Connection[Any], table: str, column: str) -> bool:
