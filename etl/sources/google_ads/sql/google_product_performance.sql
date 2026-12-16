@@ -113,6 +113,19 @@ parsed AS (
   FROM deduped d
 ),
 
+-- One variant per SKU (v2 fix; legacy joins every match). A shop can give two variants the
+-- same SKU: blissclub.in has 2,742 such SKUs since its products were duplicated in Nov 2026.
+-- Every match made one more row with the same conflict key, and the INSERT failed with
+-- "ON CONFLICT DO UPDATE command cannot affect row a second time" (every run from 2026-12-04).
+-- The newest variant (the highest id) wins.
+sku_variant AS (
+  SELECT DISTINCT ON (sku) sku, variant_id, product_id
+  FROM product_variants
+  WHERE organization_id = %(org)s
+    AND NULLIF(btrim(sku), '') IS NOT NULL
+  ORDER BY sku, variant_id DESC
+),
+
 resolved AS (
   SELECT
     p.*,
@@ -133,9 +146,8 @@ resolved AS (
   LEFT JOIN product_variants pv_num
     ON pv_num.organization_id = p.organization_id
     AND pv_num.variant_id = p.bare_numeric_id
-  LEFT JOIN product_variants pv_sku
-    ON pv_sku.organization_id = p.organization_id
-    AND pv_sku.sku = p.product_item_id
+  LEFT JOIN sku_variant pv_sku
+    ON pv_sku.sku = p.product_item_id
 )
 
 INSERT INTO google_ads_product_performance (

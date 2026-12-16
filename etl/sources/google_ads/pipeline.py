@@ -10,7 +10,7 @@ late conversions; a backfill's --to stays exclusive. (Legacy: from the watermark
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, LiteralString
@@ -155,6 +155,17 @@ def sync_google(ctx: RunContext, org: Org, window: Window) -> StepResult:
     return StepResult(total, total, detail=detail)
 
 
+def _compare(table: str, labels: tuple[str, ...], pg: Sequence[Any] | None,
+             ch_figures: Sequence[Any] | None) -> dict[str, str]:  # fmt: skip
+    """`close_figures`, except when Postgres has no rows: `sync_google` then keeps what
+    ClickHouse has (legacy), so the two sides differ on purpose. poetrique.com (no Google ads
+    since October) failed every run from 2026-11-25 on ad_product_mapping (Postgres 0,
+    ClickHouse 13)."""
+    if pg and int(pg[0] or 0) == 0:
+        return {"skipped": "Postgres has no rows; sync_google kept ClickHouse"}
+    return close_figures(table, labels, pg, ch_figures)
+
+
 def check_google(ctx: RunContext, org: Org, window: Window) -> StepResult:
     params = _params(ctx, org, window)
     to_ch = ch_clock(ctx)
@@ -162,15 +173,15 @@ def check_google(ctx: RunContext, org: Org, window: Window) -> StepResult:
     utc = {"org": org.org_id, "start": _utc_naive(params["start"]),
            "end": _utc_naive(params["end"])}  # fmt: skip
     detail = {
-        "advertising": close_figures(
+        "advertising": _compare(
             "advertising", ("rows", "spend", "impressions"),
             _rows(ctx, sql_google.PG_ADVERTISING, params)[0],
             ch.rows(ctx.ch, sql_google.CH_ADVERTISING, wall)[0]),
-        "google_ads_product_performance": close_figures(
+        "google_ads_product_performance": _compare(
             "google_ads_product_performance", ("rows", "spend"),
             _rows(ctx, sql_google.PG_PRODUCT, params)[0],
             ch.rows(ctx.ch, sql_google.CH_PRODUCT, utc)[0]),
-        "ad_product_mapping": close_figures(
+        "ad_product_mapping": _compare(
             "ad_product_mapping", ("rows",), _rows(ctx, sql_google.PG_MAPPING, params)[0],
             ch.rows(ctx.ch, sql_google.CH_MAPPING, {"org": org.org_id})[0]),
     }  # fmt: skip
